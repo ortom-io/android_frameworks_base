@@ -302,30 +302,40 @@ public class ScreenMediaRecorder {
             throws IOException {
         String videoType = mHEVC ? MediaFormat.MIMETYPE_VIDEO_HEVC : MediaFormat.MIMETYPE_VIDEO_AVC;
 
-        // Get max size from the decoder, to ensure recordings will be playable on device
+        // Get max size from both encoder and decoder to ensure recordings can be encoded and played back
+        MediaCodec encoder = MediaCodec.createEncoderByType(videoType);
+        MediaCodecInfo.VideoCapabilities encoderVc = encoder.getCodecInfo()
+                .getCapabilitiesForType(videoType).getVideoCapabilities();
+        encoder.release();
+
         MediaCodec decoder = MediaCodec.createDecoderByType(videoType);
-        MediaCodecInfo.VideoCapabilities vc = decoder.getCodecInfo().getCapabilitiesForType(
-                        videoType)
-                .getVideoCapabilities();
+        MediaCodecInfo.VideoCapabilities decoderVc = decoder.getCodecInfo()
+                .getCapabilitiesForType(videoType).getVideoCapabilities();
         decoder.release();
 
-        // Check if we can support screen size as-is
-        int width = vc.getSupportedWidths().getUpper();
-        int height = vc.getSupportedHeights().getUpper();
+        int width = Math.min(encoderVc.getSupportedWidths().getUpper(),
+                decoderVc.getSupportedWidths().getUpper());
+        int height = Math.min(encoderVc.getSupportedHeights().getUpper(),
+                decoderVc.getSupportedHeights().getUpper());
 
         int screenWidthAligned = screenWidth;
-        if (screenWidthAligned % vc.getWidthAlignment() != 0) {
-            screenWidthAligned -= (screenWidthAligned % vc.getWidthAlignment());
+        if (screenWidthAligned % encoderVc.getWidthAlignment() != 0) {
+            screenWidthAligned -= (screenWidthAligned % encoderVc.getWidthAlignment());
         }
         int screenHeightAligned = screenHeight;
-        if (screenHeightAligned % vc.getHeightAlignment() != 0) {
-            screenHeightAligned -= (screenHeightAligned % vc.getHeightAlignment());
+        if (screenHeightAligned % encoderVc.getHeightAlignment() != 0) {
+            screenHeightAligned -= (screenHeightAligned % encoderVc.getHeightAlignment());
         }
 
         if (width >= screenWidthAligned && height >= screenHeightAligned
-                && vc.isSizeSupported(screenWidthAligned, screenHeightAligned)) {
+                && encoderVc.isSizeSupported(screenWidthAligned, screenHeightAligned)
+                && decoderVc.isSizeSupported(screenWidthAligned, screenHeightAligned)) {
             // Desired size is supported, now get the rate
-            int maxRate = getSupportedFrameRateFor(vc, screenWidthAligned, screenHeightAligned);
+            int maxEncoderRate = getSupportedFrameRateFor(encoderVc, screenWidthAligned,
+                    screenHeightAligned);
+            int maxDecoderRate = getSupportedFrameRateFor(decoderVc, screenWidthAligned,
+                    screenHeightAligned);
+            int maxRate = Math.min(maxEncoderRate, maxDecoderRate);
 
             if (maxRate < refreshRate) {
                 refreshRate = maxRate;
@@ -345,15 +355,17 @@ public class ScreenMediaRecorder {
 
         int scaledWidth = (int) (screenWidth * scale);
         int scaledHeight = (int) (screenHeight * scale);
-        if (scaledWidth % vc.getWidthAlignment() != 0) {
-            scaledWidth -= (scaledWidth % vc.getWidthAlignment());
+        if (scaledWidth % encoderVc.getWidthAlignment() != 0) {
+            scaledWidth -= (scaledWidth % encoderVc.getWidthAlignment());
         }
-        if (scaledHeight % vc.getHeightAlignment() != 0) {
-            scaledHeight -= (scaledHeight % vc.getHeightAlignment());
+        if (scaledHeight % encoderVc.getHeightAlignment() != 0) {
+            scaledHeight -= (scaledHeight % encoderVc.getHeightAlignment());
         }
 
         // Find max supported rate for size
-        int maxRate = getSupportedFrameRateFor(vc, scaledWidth, scaledHeight);
+        int maxRate = Math.min(
+                getSupportedFrameRateFor(encoderVc, scaledWidth, scaledHeight),
+                getSupportedFrameRateFor(decoderVc, scaledWidth, scaledHeight));
         if (maxRate < refreshRate) {
             refreshRate = maxRate;
         }
