@@ -2158,6 +2158,14 @@ constructor(
         var reparent = false
 
         /**
+         * Solid-color overlay attached inside a reparented launch leash so the task leash can
+         * switch to full opacity before crossfading out, preventing SurfaceFlinger from blending an
+         * app window through a translucent starting window.
+         */
+        private var coverLayer: SurfaceControl? = null
+        private var coverLayerHidden = false
+
+        /**
          * A timeout to cancel the transition animation if the remote animation is not started or
          * cancelled within [TRANSITION_TIMEOUT] milliseconds after the intent was started.
          *
@@ -2406,6 +2414,7 @@ constructor(
                                     }
                                 }
                                 reparent = true
+                                createCoverLayerIfNeeded(window.leash, windowBackgroundColor)
                             } catch (e: Exception) {
                                 Log.e(TAG, "Failed to reparent transition leash: already released")
                                 reparent = false
@@ -2429,6 +2438,7 @@ constructor(
 
                     override fun onTransitionAnimationEnd(isExpandingFullyAbove: Boolean) {
                         listener?.onTransitionAnimationEnd()
+                        cleanUpCoverLayer()
 
                         if (reparent) {
                             val cleanUpTransitionLeash: () -> Unit = {
@@ -2620,11 +2630,48 @@ constructor(
                     )
             }
 
+            val activeCover = coverLayer?.takeIf { it.isValid }
+            var coverParams: SyncRtSurfaceTransactionApplier.SurfaceParams? = null
             // The alpha of the opening window. If it opens above the expandable, then it should
-            // fade in progressively. Otherwise, it should be fully opaque and will be progressively
-            // revealed as the window background color layer above the window fades out.
+            // fade in progressively (or stay opaque underneath an inverse-fading cover layer when
+            // reparented). Otherwise, it should be fully opaque and will be progressively revealed
+            // as the window background color layer above the window fades out.
             val alpha =
-                if (reparent || controller.isBelowAnimatingWindow) {
+                if (activeCover != null) {
+                    fun buildCoverParams(coverAlpha: Float, visible: Boolean) =
+                        SyncRtSurfaceTransactionApplier.SurfaceParams.Builder(activeCover)
+                            .withAlpha(coverAlpha)
+                            .withVisibility(visible)
+                            .build()
+
+                    when {
+                        windowProgress <= 0f -> {
+                            if (coverLayerHidden) {
+                                coverLayerHidden = false
+                                coverParams = buildCoverParams(coverAlpha = 1f, visible = true)
+                            }
+                            0f
+                        }
+                        windowProgress < 1f -> {
+                            val coverAlpha =
+                                (1f -
+                                        interpolators.contentAfterFadeInInterpolator
+                                            .getInterpolation(windowProgress))
+                                    .coerceIn(0f, 1f)
+                            val keepVisible = coverAlpha > 0f
+                            coverLayerHidden = !keepVisible
+                            coverParams = buildCoverParams(coverAlpha, keepVisible)
+                            1f
+                        }
+                        else -> {
+                            if (!coverLayerHidden) {
+                                coverLayerHidden = true
+                                coverParams = buildCoverParams(coverAlpha = 0f, visible = false)
+                            }
+                            1f
+                        }
+                    }
+                } else if (reparent || controller.isBelowAnimatingWindow) {
                     if (controller.isLaunching) {
                         interpolators.contentAfterFadeInInterpolator.getInterpolation(
                             windowProgress
@@ -2655,7 +2702,70 @@ constructor(
                     .withVisibility(true)
             if (transaction != null) params.withMergeTransaction(transaction)
 
-            transactionApplier.scheduleApply(params.build())
+            if (coverParams != null) {
+                transactionApplier.scheduleApply(params.build(), coverParams)
+            } else {
+                transactionApplier.scheduleApply(params.build())
+            }
+        }
+
+        /**
+         * Creates a solid-color overlay inside [parent] when launching an opaque window so the
+         * reparented task leash can switch to full opacity as fade-in begins while the overlay
+         * crossfades out instead, preventing SurfaceFlinger from blending the app window through a
+         * translucent starting window.
+         */
+        private fun createCoverLayerIfNeeded(parent: SurfaceControl, color: Int) {
+            if (!controller.isLaunching || Color.alpha(color) != 0xFF || !parent.isValid) {
+                return
+            }
+            val cover =
+                try {
+                    SurfaceControl.Builder()
+                        .setName("ActivityTransitionCover")
+                        .setColorLayer()
+                        .setParent(parent)
+                        .setCallsite("ActivityTransitionAnimator.createCoverLayerIfNeeded")
+                        .build()
+                } catch (e: Exception) {
+                    Log.w(TAG, "Failed to create transition cover layer", e)
+                    return
+                }
+            try {
+                val rgb =
+                    floatArrayOf(
+                        Color.red(color) / 255f,
+                        Color.green(color) / 255f,
+                        Color.blue(color) / 255f,
+                    )
+                SurfaceControl.Transaction().use {
+                    it.setLayer(cover, Integer.MAX_VALUE)
+                        .setColor(cover, rgb)
+                        .setAlpha(cover, 1f)
+                        .show(cover)
+                        .apply()
+                }
+                coverLayer = cover
+                coverLayerHidden = false
+            } catch (e: Exception) {
+                Log.w(TAG, "Failed to configure transition cover layer", e)
+                cover.release()
+            }
+        }
+
+        private fun cleanUpCoverLayer() {
+            val cover = coverLayer ?: return
+            coverLayer = null
+            coverLayerHidden = false
+            try {
+                if (cover.isValid) {
+                    SurfaceControl.Transaction().use { it.remove(cover).apply(/* sync */ false) }
+                }
+            } catch (e: Exception) {
+                Log.w(TAG, "Failed to remove transition cover layer", e)
+            } finally {
+                cover.release()
+            }
         }
 
         private fun onAnimationTimedOut() {
@@ -2691,6 +2801,7 @@ constructor(
             cancelled = true
 
             animation?.cancel()
+            cleanUpCoverLayer()
 
             if (DEBUG_TRANSITION_ANIMATION) {
                 Log.d(
