@@ -181,7 +181,13 @@ public abstract class RemoteAnimationRunnerCompat extends IRemoteAnimationRunner
                         if (launcherLeash != null) {
                             for (int i = info.getChanges().size() - 1; i >= 0; --i) {
                                 final TransitionInfo.Change change = info.getChanges().get(i);
-                                if (change == launcherTask) continue;
+                                if (change == launcherTask
+                                        || change.getTaskInfo() == null
+                                        || change.getTaskInfo().getActivityType()
+                                                == ACTIVITY_TYPE_HOME
+                                        || (change.getFlags() & FLAG_IS_WALLPAPER) != 0) {
+                                    continue;
+                                }
                                 final SurfaceControl leash = leashMap.get(change.getLeash());
                                 if (leash == null || !TransitionInfo.isIndependent(change, info)) {
                                     continue;
