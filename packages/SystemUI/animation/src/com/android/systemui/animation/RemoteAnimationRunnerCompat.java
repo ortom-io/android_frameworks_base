@@ -169,8 +169,29 @@ public abstract class RemoteAnimationRunnerCompat extends IRemoteAnimationRunner
                         resetLauncherAlphaOnDesktopExit(info, launcherTask, leashMap, t);
                     }
                 } else {
+                    SurfaceControl launcherLeash = null;
                     if (launcherTask != null) {
-                        counterLauncher.addChild(t, leashMap.get(launcherTask.getLeash()));
+                        launcherLeash = leashMap.get(launcherTask.getLeash());
+                        counterLauncher.addChild(t, launcherLeash);
+                        // Any non-home task that is also closing during a launch from Home was an
+                        // in-flight pausing task from an interrupted recents-to-home transition.
+                        // Layer it above Home (below opening targets) with alpha 0 so t.apply()
+                        // does not flash it fullscreen before the launcher UI thread rebinds or
+                        // finishes its closing animation.
+                        if (launcherLeash != null) {
+                            for (int i = info.getChanges().size() - 1; i >= 0; --i) {
+                                final TransitionInfo.Change change = info.getChanges().get(i);
+                                if (change == launcherTask) continue;
+                                final SurfaceControl leash = leashMap.get(change.getLeash());
+                                if (leash == null || !TransitionInfo.isIndependent(change, info)) {
+                                    continue;
+                                }
+                                if (isClosingMode(change.getMode())) {
+                                    t.setRelativeLayer(leash, launcherLeash, 1);
+                                    t.setAlpha(leash, 0f);
+                                }
+                            }
+                        }
                     }
                     if (wallpaper != null && rotateDelta != 0 && wallpaper.getParent() != null) {
                         final TransitionInfo.Change parent = info.getChange(wallpaper.getParent());

@@ -155,6 +155,32 @@ public class TransitionUtil {
     }
 
     /**
+     * Returns {@code true} if {@code change} is a visible non-home app/task moving to top as the
+     * opening target of an opening transition that has no explicit OPEN/TO_FRONT app changes
+     * (for example, re-launching a pausing task while transient Home/Recents was active).
+     */
+    public static boolean isMovedToTopOpeningApp(
+            @NonNull TransitionInfo info, @NonNull TransitionInfo.Change change) {
+        if (!isOpeningType(info.getType())
+                || change.getMode() != TRANSIT_CHANGE
+                || (change.getFlags() & FLAG_MOVED_TO_TOP) == 0
+                || (change.getTaskInfo() == null && change.getActivityComponent() == null)
+                || (change.getTaskInfo() != null
+                        && change.getTaskInfo().getActivityType()
+                                == WindowConfiguration.ACTIVITY_TYPE_HOME)) {
+            return false;
+        }
+        for (int i = info.getChanges().size() - 1; i >= 0; --i) {
+            final TransitionInfo.Change other = info.getChanges().get(i);
+            if (isWallpaper(other) || isNonApp(other)) continue;
+            if (isOpeningMode(other.getMode())) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /**
      * Check if all changes in this transition are only ordering changes. If so, we won't animate.
      */
     public static boolean isAllOrderOnly(TransitionInfo info) {
@@ -242,10 +268,11 @@ public class TransitionUtil {
         // changes should be ordered top-to-bottom in z
         final int mode = change.getMode();
 
+        final boolean isMovedToTopOpening = isMovedToTopOpeningApp(info, change);
         final int rootIdx = TransitionUtil.rootIndexFor(change, info);
         t.reparent(leash, info.getRoot(rootIdx).getLeash());
-        final Rect absBounds =
-                (mode == TRANSIT_OPEN) ? change.getEndAbsBounds() : change.getStartAbsBounds();
+        final Rect absBounds = (mode == TRANSIT_OPEN || isMovedToTopOpening)
+                ? change.getEndAbsBounds() : change.getStartAbsBounds();
         t.setPosition(leash, absBounds.left - info.getRoot(rootIdx).getOffset().x,
                 absBounds.top - info.getRoot(rootIdx).getOffset().y);
 
@@ -268,7 +295,7 @@ public class TransitionUtil {
             } else {
                 t.setLayer(leash, -zSplitLine - layer);
             }
-        } else if (TransitionUtil.isOpeningType(mode)) {
+        } else if (TransitionUtil.isOpeningType(mode) || isMovedToTopOpening) {
             if (isOpening) {
                 t.setLayer(leash, zSplitLine + info.getChanges().size() - layer);
                 if ((change.getFlags() & FLAG_STARTING_WINDOW_TRANSFER_RECIPIENT) == 0) {
@@ -343,7 +370,9 @@ public class TransitionUtil {
         if (leashMap != null) {
             leashMap.put(change.getLeash(), leash);
         }
-        return newTarget(change, order, leash, forceTranslucent);
+        final int legacyMode = isMovedToTopOpeningApp(info, change)
+                ? MODE_OPENING : newModeToLegacyMode(change.getMode());
+        return newTarget(change, order, leash, forceTranslucent, legacyMode);
     }
 
     /**
@@ -359,6 +388,12 @@ public class TransitionUtil {
      */
     public static RemoteAnimationTarget newTarget(TransitionInfo.Change change, int order,
             SurfaceControl leash, boolean forceTranslucent) {
+        return newTarget(
+                change, order, leash, forceTranslucent, newModeToLegacyMode(change.getMode()));
+    }
+
+    private static RemoteAnimationTarget newTarget(TransitionInfo.Change change, int order,
+            SurfaceControl leash, boolean forceTranslucent, int legacyMode) {
         if (isDividerBar(change)) {
             return getDividerTarget(change, leash);
         }
@@ -387,7 +422,7 @@ public class TransitionUtil {
 
         RemoteAnimationTarget target = new RemoteAnimationTarget(
                 taskId,
-                newModeToLegacyMode(change.getMode()),
+                legacyMode,
                 // TODO: once we can properly sync transactions across process,
                 // then get rid of this leash.
                 leash,
