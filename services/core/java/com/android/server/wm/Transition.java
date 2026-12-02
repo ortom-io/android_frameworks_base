@@ -857,6 +857,10 @@ class Transition implements BLASTSyncEngine.TransactionReadyListener {
         return mState == STATE_FINISHED;
     }
 
+    boolean isVisibleAtTransitionEnd(@NonNull WindowToken token) {
+        return mVisibleAtTransitionEndTokens.contains(token);
+    }
+
     /** Starts collecting phase. Once this starts, all relevant surface operations are sync. */
     void startCollecting(long timeoutMs) {
         if (mState != STATE_PENDING) {
@@ -1421,7 +1425,7 @@ class Transition implements BLASTSyncEngine.TransactionReadyListener {
         for (int i = mTransientLaunches.size() - 1; i >= 0; --i) {
             final ActivityRecord ar = mTransientLaunches.keyAt(i);
             final Task task = ar.getTask();
-            if (task == null || !ar.isVisible()) {
+            if (task == null || !ar.isVisible() || !ar.isVisibleRequested()) {
                 continue;
             }
             // Because transient launches don't automatically take focus, make sure it is focused
@@ -1588,8 +1592,17 @@ class Transition implements BLASTSyncEngine.TransactionReadyListener {
                 // visibility is determined at finish. Instead, use a different heuristic: don't
                 // commit invisible if the window is already in a later transition. That later
                 // transition will then handle the commit.
-                if (isTransientLaunch(ar) && !ar.isVisibleRequested()
-                        && mController.inCollectingTransition(ar)) {
+                if (!ar.isVisibleRequested()
+                        && ((isTransientLaunch(ar)
+                                && (mController.inCollectingTransition(ar)
+                                        || mController.isParticipantInLaterTransition(this, ar)))
+                        || (isInTransientHide(task)
+                                && mController.isParticipantInLaterTransition(this, ar)))) {
+                    if (mTransientLaunches != null && !task.isVisibleRequested()
+                            && !task.isActivityTypeHome()) {
+                        recordTransientHideTaskSnapshotIfNeeded(task);
+                    }
+                    mController.mValidateCommitVis.add(ar);
                     visibleAtTransitionEnd = true;
                 }
                 // We need both the expected visibility AND current requested-visibility to be
@@ -1609,22 +1622,9 @@ class Transition implements BLASTSyncEngine.TransactionReadyListener {
                     if (commitVisibility) {
                         ProtoLog.v(WmProtoLogGroups.WM_DEBUG_WINDOW_TRANSITIONS,
                                 "  Commit activity becoming invisible: %s", ar);
-                        final SnapshotController snapController = mController.mSnapshotController;
                         if (mTransientLaunches != null && !task.isVisibleRequested()
                                 && !task.isActivityTypeHome()) {
-                            final long startTimeNs = mLogger.mSendTimeNs;
-                            final long lastSnapshotTimeNs = snapController.mTaskSnapshotController
-                                    .getSnapshotCaptureTime(task.mTaskId);
-                            // If transition is transient, then snapshots are taken at end of
-                            // transition only if a snapshot was not already captured by request
-                            // during the transition
-                            if (lastSnapshotTimeNs < startTimeNs) {
-                                snapController.mTaskSnapshotController.recordSnapshot(task);
-                            } else {
-                                ProtoLog.v(WmProtoLogGroups.WM_DEBUG_WINDOW_TRANSITIONS,
-                                        "  Skipping post-transition snapshot for task %d",
-                                        task.mTaskId);
-                            }
+                            recordTransientHideTaskSnapshotIfNeeded(task);
                         }
                         ar.commitVisibility(false /* visible */, false /* performLayout */,
                                 true /* fromTransition */);
@@ -1683,9 +1683,12 @@ class Transition implements BLASTSyncEngine.TransactionReadyListener {
             if (wt == null || !wt.isVisible()) continue;
             final WindowState target = wt.mDisplayContent.mWallpaperController.getWallpaperTarget();
             final boolean isTargetInvisible = target == null || !target.mToken.isVisible();
+            final boolean deferToLaterTransition = mTransientLaunches != null
+                    && mController.isParticipantInLaterTransition(this, wt);
             final boolean isWallpaperVisibleAtEnd =
-                    wt.isVisibleRequested() || mVisibleAtTransitionEndTokens.contains(wt);
-            if (isTargetInvisible || !isWallpaperVisibleAtEnd) {
+                    wt.isVisibleRequested() || mVisibleAtTransitionEndTokens.contains(wt)
+                    || deferToLaterTransition;
+            if ((isTargetInvisible || !isWallpaperVisibleAtEnd) && !deferToLaterTransition) {
                 ProtoLog.v(WmProtoLogGroups.WM_DEBUG_WINDOW_TRANSITIONS,
                         "  Commit wallpaper becoming invisible: %s", wt);
                 wt.commitVisibility(false /* visible */);
@@ -1854,7 +1857,21 @@ class Transition implements BLASTSyncEngine.TransactionReadyListener {
             return;
         }
         reportMultiwindowFullscreenRequestFallbackResult(mPendingFullscreenRequest);
+    }
 
+    private void recordTransientHideTaskSnapshotIfNeeded(@NonNull Task task) {
+        final SnapshotController snapController = mController.mSnapshotController;
+        final long startTimeNs = mLogger.mSendTimeNs;
+        final long lastSnapshotTimeNs = snapController.mTaskSnapshotController
+                .getSnapshotCaptureTime(task.mTaskId);
+        // If transition is transient, then snapshots are taken at end of transition only if a
+        // snapshot was not already captured by request during the transition.
+        if (lastSnapshotTimeNs < startTimeNs) {
+            snapController.mTaskSnapshotController.recordSnapshot(task);
+        } else {
+            ProtoLog.v(WmProtoLogGroups.WM_DEBUG_WINDOW_TRANSITIONS,
+                    "  Skipping post-transition snapshot for task %d", task.mTaskId);
+        }
     }
 
     private void invokeTransitionEndedListeners() {
