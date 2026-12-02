@@ -47,6 +47,8 @@ import android.window.IRemoteTransitionFinishedCallback;
 import android.window.RemoteTransitionStub;
 import android.window.TransitionInfo;
 
+import androidx.annotation.NonNull;
+
 import com.android.wm.shell.shared.CounterRotator;
 
 public abstract class RemoteAnimationRunnerCompat extends IRemoteAnimationRunner.Stub {
@@ -77,10 +79,23 @@ public abstract class RemoteAnimationRunnerCompat extends IRemoteAnimationRunner
         return wrap(this);
     }
 
+    /**
+     * Called when an incoming transition requests to merge into this transition before it ends.
+     * Subclasses may populate {@code finishTransaction} and hand off live animation state.
+     *
+     * @return {@code true} if the subclass handled cancellation and finish setup.
+     */
+    public boolean onMergeAnimation(@NonNull IBinder transition, @NonNull TransitionInfo info,
+            @NonNull SurfaceControl.Transaction finishTransaction) {
+        return false;
+    }
+
     /** Wraps a remote animation runner in a remote-transition. */
     public static RemoteTransitionStub wrap(IRemoteAnimationRunner runner) {
         return new RemoteTransitionStub() {
             final ArrayMap<IBinder, Runnable> mFinishRunnables = new ArrayMap<>();
+            final ArrayMap<IBinder, SurfaceControl.Transaction> mPendingFinishTransactions =
+                    new ArrayMap<>();
 
             @Override
             public void startAnimation(IBinder token, TransitionInfo info,
@@ -219,8 +234,16 @@ public abstract class RemoteAnimationRunnerCompat extends IRemoteAnimationRunner
                 final Runnable animationFinishedCallback = () -> {
                     final SurfaceControl.Transaction finishTransaction =
                             new SurfaceControl.Transaction();
+                    final SurfaceControl.Transaction pendingMergeTx;
+                    synchronized (mFinishRunnables) {
+                        pendingMergeTx = mPendingFinishTransactions.remove(token);
+                    }
                     counterLauncher.cleanUp(finishTransaction);
                     counterWallpaper.cleanUp(finishTransaction);
+                    if (pendingMergeTx != null) {
+                        finishTransaction.merge(pendingMergeTx);
+                        pendingMergeTx.close();
+                    }
                     // Release surface references now. This is apparently to free GPU memory
                     // before GC would.
                     info.releaseAllSurfaces();
@@ -267,9 +290,31 @@ public abstract class RemoteAnimationRunnerCompat extends IRemoteAnimationRunner
                 }
                 // Since we're not actually animating, release native memory now
                 t.close();
+                if (finishRunnable == null) {
+                    info.releaseAllSurfaces();
+                    return;
+                }
+                boolean handled = false;
+                if (runner instanceof RemoteAnimationRunnerCompat compatRunner) {
+                    final SurfaceControl.Transaction mergeFinishTx =
+                            new SurfaceControl.Transaction();
+                    try {
+                        handled = compatRunner.onMergeAnimation(token, info, mergeFinishTx);
+                        if (handled) {
+                            synchronized (mFinishRunnables) {
+                                mPendingFinishTransactions.put(mergeTarget, mergeFinishTx);
+                            }
+                        }
+                    } finally {
+                        if (!handled) {
+                            mergeFinishTx.close();
+                        }
+                    }
+                }
                 info.releaseAllSurfaces();
-                if (finishRunnable == null) return;
-                runner.onAnimationCancelled();
+                if (!handled) {
+                    runner.onAnimationCancelled();
+                }
                 finishRunnable.run();
             }
 
@@ -278,8 +323,13 @@ public abstract class RemoteAnimationRunnerCompat extends IRemoteAnimationRunner
                     throws RemoteException {
                 // Notify the remote runner that the transition has been canceled if the transition
                 // was merged into another transition or aborted
+                final SurfaceControl.Transaction pendingMergeTx;
                 synchronized (mFinishRunnables) {
                     mFinishRunnables.remove(transition);
+                    pendingMergeTx = mPendingFinishTransactions.remove(transition);
+                }
+                if (pendingMergeTx != null) {
+                    pendingMergeTx.close();
                 }
                 runner.onAnimationCancelled();
             }
