@@ -1340,6 +1340,21 @@ public class RecentsTransitionHandler implements Transitions.TransitionHandler,
 
                 hasTaskChanges |= hasInterestingTaskChanges;
             }
+            if (mWillFinishToHome && hasTaskChanges
+                    && TransitionUtil.isOpeningType(info.getType())
+                    && recentsOpening == null && !mOpeningSeparateHome
+                    && (foundRecentsClosing || openingTasks != null || hasChangingApp)) {
+                // The gesture has already committed to Home and an app is now launching from Home
+                // (with its own RemoteTransition such as QuickstepLaunch). Finish the recents
+                // transition to Home immediately without consuming the incoming transition so
+                // Transitions#onFinish dispatches the launch transition to its handler.
+                ProtoLog.v(ShellProtoLogGroup.WM_SHELL_RECENTS_TRANSITION,
+                        "[%d] RecentsController.merge: finishing to home for incoming launch",
+                        mInstanceId);
+                refuseMerge(startT, () -> finishInner(true /* toHome */, false /* userLeaveHint */,
+                        null /* finishCb */, "launch_from_home"));
+                return;
+            }
             if (hasChangingApp && foundRecentsClosing) {
                 // This happens when a visible app is expanding (usually PiP). In this case,
                 // that transition probably has a special-purpose animation, so finish recents
