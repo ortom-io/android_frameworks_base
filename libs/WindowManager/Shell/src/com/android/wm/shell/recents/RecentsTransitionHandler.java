@@ -54,6 +54,7 @@ import android.app.PendingIntent;
 import android.content.Context;
 import android.content.Intent;
 import android.graphics.Color;
+import android.graphics.Matrix;
 import android.graphics.Rect;
 import android.os.Binder;
 import android.os.Bundle;
@@ -119,6 +120,7 @@ public class RecentsTransitionHandler implements Transitions.TransitionHandler,
     private final RecentTasksController mRecentTasksController;
     private IApplicationThread mAnimApp = null;
     private final ArrayList<RecentsController> mControllers = new ArrayList<>();
+    private final ArrayMap<IBinder, LaunchHandoff> mPendingLaunchHandoffs = new ArrayMap<>();
     private final ArrayList<RecentsTransitionStateListener> mStateListeners = new ArrayList<>();
     private Supplier<SurfaceControl.Transaction> mFinishTransactionSupplier = null;
 
@@ -169,6 +171,59 @@ public class RecentsTransitionHandler implements Transitions.TransitionHandler,
     /** Unregister a Mixed Handler */
     public void removeMixer(RecentsMixedHandler mixer) {
         mMixers.remove(mixer);
+    }
+
+    /** Stores a pending surface handoff state for an incoming recents transition. */
+    void setLaunchHandoff(@Nullable IBinder transitionToken, int taskId,
+            @Nullable float[] matrixValues, @Nullable Rect crop, float cornerRadius, float alpha,
+            float shadowRadius) {
+        if (transitionToken == null || matrixValues == null || matrixValues.length != 9
+                || crop == null) {
+            return;
+        }
+        mPendingLaunchHandoffs.put(transitionToken, new LaunchHandoff(
+                taskId, matrixValues, crop, cornerRadius, alpha, shadowRadius));
+    }
+
+    private static void applyLaunchHandoffToTarget(@NonNull SurfaceControl.Transaction t,
+            @NonNull SurfaceControl outerLeash, @NonNull SurfaceControl taskSurface,
+            @NonNull LaunchHandoff handoff) {
+        final Matrix matrix = new Matrix();
+        matrix.setValues(handoff.matrixValues);
+        t.setMatrix(outerLeash, matrix, new float[9]);
+        t.setWindowCrop(outerLeash, handoff.crop);
+        t.setCornerRadius(outerLeash, handoff.cornerRadius);
+        t.setAlpha(outerLeash, handoff.alpha);
+        if (handoff.shadowRadius > 0f) {
+            t.setShadowRadius(outerLeash, handoff.shadowRadius);
+        }
+        // Reset child task transforms in the same start transaction so they never compound with
+        // the outer leash animated by the recents runner.
+        t.setMatrix(taskSurface, 1f, 0f, 0f, 1f);
+        t.setPosition(taskSurface, 0f, 0f);
+        t.setWindowCrop(taskSurface, -1, -1);
+        t.setCornerRadius(taskSurface, 0f);
+        t.setShadowRadius(taskSurface, 0f);
+        t.setAlpha(taskSurface, 1f);
+    }
+
+    private static final class LaunchHandoff {
+        final int taskId;
+        final float[] matrixValues;
+        final Rect crop;
+        final float cornerRadius;
+        final float alpha;
+        final float shadowRadius;
+
+        LaunchHandoff(int taskId, float[] matrixValues, Rect crop, float cornerRadius,
+                float alpha, float shadowRadius) {
+            this.taskId = taskId;
+            this.matrixValues = matrixValues.clone();
+            this.crop = new Rect(crop);
+            this.cornerRadius = cornerRadius;
+            this.alpha = alpha;
+            this.shadowRadius = shadowRadius;
+        }
     }
 
     /** Adds the callback for receiving the state change of transition. */
@@ -386,6 +441,7 @@ public class RecentsTransitionHandler implements Transitions.TransitionHandler,
         // runner on the launcher side.  For now, cancel all existing animations to ensure we
         // don't get into a broken state with an orphaned animation runner, and later we can try to
         // merge the latest transition into the currently running one
+        mPendingLaunchHandoffs.remove(transition);
         for (int i = mControllers.size() - 1; i >= 0; i--) {
             mControllers.get(i).cancel("onTransitionConsumed");
         }
@@ -658,6 +714,9 @@ public class RecentsTransitionHandler implements Transitions.TransitionHandler,
             mOpeningTasks = null;
             mInfo = null;
             mMergingInfo = null;
+            if (mTransition != null) {
+                mPendingLaunchHandoffs.remove(mTransition);
+            }
             mTransition = null;
             mPendingPauseSnapshotsForCancel = null;
             mPipTaskId = -1;
@@ -782,6 +841,7 @@ public class RecentsTransitionHandler implements Transitions.TransitionHandler,
                         + ") or no transition (" + (mTransition == null) + ")");
                 return false;
             }
+            final LaunchHandoff launchHandoff = mPendingLaunchHandoffs.remove(mTransition);
             // First see if this is a valid recents transition.
             boolean hasPausingTasks = false;
             for (int i = 0; i < info.getChanges().size(); ++i) {
@@ -867,6 +927,10 @@ public class RecentsTransitionHandler implements Transitions.TransitionHandler,
                                     taskInfo.taskId, layer);
                             // raise closing (pausing) task to "above" layer so it isn't covered
                             t.setLayer(target.leash, layer);
+                            if (launchHandoff != null && taskInfo.taskId == launchHandoff.taskId) {
+                                applyLaunchHandoffToTarget(
+                                        t, target.leash, change.getLeash(), launchHandoff);
+                            }
                         }
                         if (taskInfo.pictureInPictureParams != null
                                 && taskInfo.pictureInPictureParams.isAutoEnterEnabled()) {
@@ -881,7 +945,12 @@ public class RecentsTransitionHandler implements Transitions.TransitionHandler,
                         // the pausing apps.
                         t.setLayer(target.leash, layer);
                     } else if (taskInfo != null && taskInfo.topActivityType == ACTIVITY_TYPE_HOME) {
-                        if (DesktopExperienceFlags
+                        if (launchHandoff != null) {
+                            ProtoLog.v(ShellProtoLogGroup.WM_SHELL_RECENTS_TRANSITION,
+                                    "  preserving visible home taskId=%d for launch handoff",
+                                    taskInfo.taskId);
+                            t.setAlpha(target.leash, 1f);
+                        } else if (DesktopExperienceFlags
                                 .ENABLE_DESKTOP_SPLITSCREEN_TRANSITION_BUGFIX.isTrue()) {
                             ProtoLog.v(ShellProtoLogGroup.WM_SHELL_RECENTS_TRANSITION,
                                     "  hiding home taskId=%d", taskInfo.taskId);

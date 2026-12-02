@@ -61,6 +61,8 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.content.res.Resources;
+import android.graphics.Matrix;
+import android.graphics.Rect;
 import android.os.Binder;
 import android.os.Bundle;
 import android.os.IBinder;
@@ -304,6 +306,63 @@ public class RecentsTransitionHandlerTest extends ShellTestCase {
         mMainExecutor.flushAll();
 
         verify(startT).setAlpha(controller.getLeashMapForTesting().get(homeLeash), 0);
+    }
+
+    @Test
+    @EnableFlags(FLAG_ENABLE_DESKTOP_SPLITSCREEN_TRANSITION_BUGFIX)
+    public void testStartAnimation_launchHandoffPreservesHomeAndAppliesTaskTransform() {
+        final IBinder transition = startRecentsTransition(/* synthetic= */ false);
+        RecentsTransitionHandler.RecentsController controller =
+                mRecentsTransitionHandler.findController(transition);
+        SurfaceControl.Transaction startT = mock(SurfaceControl.Transaction.class);
+        SurfaceControl homeLeash = new SurfaceControl();
+        SurfaceControl appLeash = new SurfaceControl();
+
+        final ActivityManager.RunningTaskInfo homeTask = new TestRunningTaskInfoBuilder()
+                .setTopActivityType(ACTIVITY_TYPE_HOME)
+                .build();
+        final ActivityManager.RunningTaskInfo appTask = new TestRunningTaskInfoBuilder()
+                .setTopActivityType(ACTIVITY_TYPE_STANDARD)
+                .build();
+        final TransitionInfo.Change homeChange = new TransitionInfo.Change(
+                homeTask.token, homeLeash);
+        homeChange.setMode(TRANSIT_TO_FRONT);
+        homeChange.setTaskInfo(homeTask);
+        final TransitionInfo.Change appChange = new TransitionInfo.Change(
+                appTask.token, appLeash);
+        appChange.setMode(TRANSIT_TO_BACK);
+        appChange.setTaskInfo(appTask);
+        final TransitionInfo info = new TransitionInfoBuilder(TRANSIT_START_RECENTS_TRANSITION)
+                .addChange(homeChange)
+                .addChange(appChange)
+                .build();
+
+        final Matrix handoffMatrix = new Matrix();
+        handoffMatrix.setScale(0.5f, 0.5f);
+        handoffMatrix.postTranslate(200f, 400f);
+        final float[] matrixValues = new float[9];
+        handoffMatrix.getValues(matrixValues);
+        final Rect crop = new Rect(0, 100, 1080, 1500);
+        mRecentsTransitionHandler.setLaunchHandoff(
+                transition, appTask.taskId, matrixValues, crop, 64f, 0.75f, 12f);
+
+        mRecentsTransitionHandler.startAnimation(
+                transition, info, startT, new StubTransaction(),
+                mock(Transitions.TransitionFinishCallback.class));
+        mMainExecutor.flushAll();
+
+        final SurfaceControl outerHomeLeash = controller.getLeashMapForTesting().get(homeLeash);
+        final SurfaceControl outerAppLeash = controller.getLeashMapForTesting().get(appLeash);
+        verify(startT, never()).setAlpha(outerHomeLeash, 0f);
+        verify(startT).setAlpha(outerHomeLeash, 1f);
+        verify(startT).setWindowCrop(outerAppLeash, crop);
+        verify(startT).setCornerRadius(outerAppLeash, 64f);
+        verify(startT).setAlpha(outerAppLeash, 0.75f);
+        verify(startT).setShadowRadius(outerAppLeash, 12f);
+        verify(startT).setMatrix(appLeash, 1f, 0f, 0f, 1f);
+        verify(startT).setWindowCrop(appLeash, -1, -1);
+        verify(startT).setCornerRadius(appLeash, 0f);
+        verify(startT).setShadowRadius(appLeash, 0f);
     }
 
     @Test

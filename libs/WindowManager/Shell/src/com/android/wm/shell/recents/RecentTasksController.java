@@ -40,7 +40,9 @@ import android.content.Context;
 import android.content.Intent;
 import android.graphics.Color;
 import android.graphics.Point;
+import android.graphics.Rect;
 import android.os.Bundle;
+import android.os.IBinder;
 import android.os.RemoteException;
 import android.util.Slog;
 import android.util.SparseIntArray;
@@ -1137,6 +1139,20 @@ public class RecentTasksController implements TaskStackListenerCallback,
             executeRemoteCallWithTaskPermission(mController, "startRecentsTransition",
                     (controller) -> controller.mTransitionHandler.startRecentsTransition(
                             intent, fillIn, options, wct, appThread, listener));
+        }
+
+        @Override
+        public void setRecentsLaunchHandoff(IBinder transitionToken, int taskId,
+                float[] matrixValues, Rect crop, float cornerRadius, float alpha,
+                float shadowRadius) {
+            if (mController == null || mController.mTransitionHandler == null) {
+                return;
+            }
+            executeRemoteCallWithTaskPermission(mController, "setRecentsLaunchHandoff",
+                    (controller) -> controller.mTransitionHandler.setLaunchHandoff(
+                            transitionToken, taskId, matrixValues, crop, cornerRadius, alpha,
+                            shadowRadius),
+                    true /* blocking */);
         }
     }
 }

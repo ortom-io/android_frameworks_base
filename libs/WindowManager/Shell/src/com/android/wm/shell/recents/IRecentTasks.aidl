@@ -20,7 +20,9 @@ import android.app.ActivityManager.RunningTaskInfo;
 import android.app.IApplicationThread;
 import android.app.PendingIntent;
 import android.content.Intent;
+import android.graphics.Rect;
 import android.os.Bundle;
+import android.os.IBinder;
 import android.window.WindowContainerTransaction;
 
 import com.android.wm.shell.recents.IRecentsAnimationRunner;
@@ -58,4 +60,12 @@ interface IRecentTasks {
     oneway void startRecentsTransition(in PendingIntent intent, in Intent fillIn, in Bundle options,
                     in @nullable WindowContainerTransaction wct, IApplicationThread appThread,
                     IRecentsAnimationRunner listener) = 5;
+
+    /**
+     * Registers an interrupted app-launch surface state so the incoming recents transition can
+     * initialize its task leash smoothly without resetting to fullscreen or hiding home.
+     */
+    void setRecentsLaunchHandoff(in IBinder transitionToken, int taskId,
+                    in float[] matrixValues, in Rect crop, float cornerRadius, float alpha,
+                    float shadowRadius) = 6;
 }
