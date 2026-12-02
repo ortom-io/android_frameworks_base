@@ -527,6 +527,37 @@ class TransitionController {
         return false;
     }
 
+    /**
+     * Returns {@code true} if {@code wc} is directly participating in a transition ordered after
+     * {@code transit} that will handle committing its end-of-transition visibility.
+     */
+    boolean isParticipantInLaterTransition(@NonNull Transition transit,
+            @NonNull WindowContainer<?> wc) {
+        final int syncId = transit.getSyncId();
+        if (syncId < 0) {
+            return false;
+        }
+        if (mCollectingTransition != null && mCollectingTransition.getSyncId() > syncId
+                && mCollectingTransition.mParticipants.contains(wc)) {
+            return true;
+        }
+        for (int i = mWaitingTransitions.size() - 1; i >= 0; --i) {
+            final Transition waiting = mWaitingTransitions.get(i);
+            if (waiting.getSyncId() > syncId && waiting.mParticipants.contains(wc)) {
+                return true;
+            }
+        }
+        final WindowToken token = wc.asWindowToken();
+        for (int i = mPlayingTransitions.size() - 1; i >= 0; --i) {
+            final Transition playing = mPlayingTransitions.get(i);
+            if (playing.getSyncId() > syncId && playing.mParticipants.contains(wc)
+                    && (token == null || !playing.isVisibleAtTransitionEnd(token))) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     /** Returns {@code true} if the finishing transition contains `wc`. */
     boolean inFinishingTransition(WindowContainer<?> wc) {
         return mFinishingTransition != null && mFinishingTransition.isInTransition(wc);

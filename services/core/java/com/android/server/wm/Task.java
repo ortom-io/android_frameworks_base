@@ -5853,6 +5853,17 @@ class Task extends TaskFragment {
             ActivityRecord r = topRunningActivity();
             if (r != null && !r.isState(RESUMED)) {
                 r.updateOptionsLocked(options);
+            } else if (r != null && mTransitionController.isShellTransitionsEnabled()
+                    && options.getRemoteTransition() != null
+                    && mTransitionController.isTransientHide(this)) {
+                if (options.getRemoteAnimationAdapter() != null) {
+                    mTransitionController.setStatusBarTransitionDelay(
+                            options.getRemoteAnimationAdapter().getStatusBarTransitionDelay());
+                }
+                final int backgroundColor = options.getCustomBackgroundColor();
+                if (backgroundColor != 0) {
+                    mTransitionController.setOverrideBackgroundColor(backgroundColor);
+                }
             } else {
                 ActivityOptions.abort(options);
             }
