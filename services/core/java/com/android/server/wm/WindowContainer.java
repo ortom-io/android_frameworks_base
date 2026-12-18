@@ -3018,8 +3018,18 @@ class WindowContainer<E extends WindowContainer> extends ConfigurationContainer<
     public void onAnimationLeashLost(Transaction t) {
         mLastLayer = -1;
         mAnimationLeash = null;
-        reassignLayer(t);
-        updateSurfacePosition(t);
+        if (!mTransitionController.isPlayingTarget(this)) {
+            reassignLayer(t);
+            updateSurfacePosition(t);
+        }
+    }
+
+    @Override
+    public boolean shouldReparentOnLeashRemoved() {
+        // When a Shell transition is actively playing with this container as a target, Shell owns
+        // its surface reparenting (e.g. inside a transition leash). Reparenting back to the
+        // hierarchy parent here would rip the surface out of the playing transition's leash.
+        return !mTransitionController.isPlayingTarget(this);
     }
 
     @Override

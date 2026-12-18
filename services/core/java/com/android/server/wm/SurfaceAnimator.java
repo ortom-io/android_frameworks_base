@@ -371,7 +371,7 @@ public class SurfaceAnimator {
         // surface now has a new animation surface. We don't want to reparent for that.
         final boolean reparent = surface != null && (curAnimationLeash == null
                 || curAnimationLeash.equals(leash));
-        if (reparent) {
+        if (reparent && animatable.shouldReparentOnLeashRemoved()) {
             ProtoLog.i(WM_DEBUG_ANIM, "Reparenting to original parent: %s for %s",
                     parent, animatable);
             // We shouldn't really need these isValid checks but we do
@@ -598,6 +598,14 @@ public class SurfaceAnimator {
         @Nullable
         default SurfaceControl getAnimationLeash() {
             return null;
+        }
+
+        /**
+         * @return {@code true} if the surface should be reparented back to its original parent
+         *         when the animation leash is removed.
+         */
+        default boolean shouldReparentOnLeashRemoved() {
+            return true;
         }
 
         /**

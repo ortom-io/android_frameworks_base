@@ -1083,6 +1083,8 @@ class BackNavigationController {
         // Don't cancel transition, let transition handler to handle it
         if (mAnimationHandler.mPrepareCloseTransition != null) {
             Slog.e(TAG, "Gesture animation is applied on another transition?");
+            mTmpOpenApps.clear();
+            mTmpCloseApps.clear();
             return;
         }
         mAnimationHandler.mPrepareCloseTransition = transition;
