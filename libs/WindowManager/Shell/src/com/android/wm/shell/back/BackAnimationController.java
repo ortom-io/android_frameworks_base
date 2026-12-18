@@ -1686,8 +1686,13 @@ public class BackAnimationController implements RemoteCallable<BackAnimationCont
                 applyFinishOpenTransition();
                 return;
             }
-            if (isNotGestureBackTransition(info) || shouldCancelAnimation(info)
+            final boolean isAppLaunch = info.getType() == WindowManager.TRANSIT_OPEN
+                    || info.getType() == WindowManager.TRANSIT_TO_FRONT;
+            if (isAppLaunch || isNotGestureBackTransition(info) || shouldCancelAnimation(info)
                     || !mCloseTransitionRequested) {
+                if (isAppLaunch && mPostCommitAnimationInProgress) {
+                    onBackAnimationFinished();
+                }
                 if (mPrepareOpenTransition != null) {
                     applyFinishOpenTransition();
                 }
